@@ -29,7 +29,8 @@ class LogController extends Controller
         $tab = $request->query('tab') === 'audit' ? 'audit' : 'logs';
 
         // Shown on both tabs (header badge).
-        $unseenCount = SystemLog::needsAttention()->unseen()->count();
+        $hasLogs = Schema::connection('logs')->hasTable('service_logs');
+        $unseenCount = $hasLogs ? SystemLog::needsAttention()->unseen()->count() : 0;
 
         if ($tab === 'audit') {
             $auditLogs = $this->auditQuery($request)
@@ -50,17 +51,17 @@ class LogController extends Controller
             ]);
         }
 
-        $hasCategory = Schema::connection('logs')->hasColumn('service_logs', 'category');
+        $hasCategory = $hasLogs && Schema::connection('logs')->hasColumn('service_logs', 'category');
 
-        $defaultFrom = SystemLog::min('created_at');
-        $defaultTo   = SystemLog::max('created_at');
+        $defaultFrom = $hasLogs ? SystemLog::min('created_at') : null;
+        $defaultTo   = $hasLogs ? SystemLog::max('created_at') : null;
         $defaultFrom = $defaultFrom ? \Carbon\Carbon::parse($defaultFrom)->toDateString() : null;
         $defaultTo   = $defaultTo   ? \Carbon\Carbon::parse($defaultTo)->toDateString()   : null;
 
-        $logs = $this->systemQuery($request, $hasCategory)
-            ->orderBy('created_at', 'desc')
-            ->paginate(1000)
-            ->withQueryString();
+        $logs = $hasLogs
+            ? $this->systemQuery($request, $hasCategory)
+                ->orderBy('created_at', 'desc')->paginate(1000)->withQueryString()
+            : new \Illuminate\Pagination\LengthAwarePaginator([], 0, 1000);
 
         // A full-table count, so cached briefly rather than run on every load.
         $categoryCounts = $hasCategory
