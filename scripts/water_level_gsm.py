@@ -278,7 +278,7 @@ class Store:
     def station_by_sim(self, sender: str):
         with self._cur() as cur:
             cur.execute("""
-                SELECT id, station_mn, enabled, installation_height, report_interval_minutes, applied_interval_minutes
+                SELECT id, station_mn, enabled, maintenance, installation_height, report_interval_minutes, applied_interval_minutes
                 FROM stations
                 WHERE sim_number = %s AND deleted_at IS NULL
             """, (sender,))
@@ -290,7 +290,7 @@ class Store:
             cur.execute("""
                 SELECT station_mn, installation_height, lead_ip, lead_port, lead_slave
                 FROM stations
-                WHERE deleted_at IS NULL AND enabled AND COALESCE(lead_ip, '') <> ''
+                WHERE deleted_at IS NULL AND enabled AND NOT maintenance AND COALESCE(lead_ip, '') <> ''
                 ORDER BY station_mn
             """)
             rows = cur.fetchall()
@@ -336,7 +336,9 @@ class Store:
                 self.log_message(cur, sender, modem_ts, body, error is None, error, station_mn)
 
                 if error is None:
-                    if msg["type"] == "reading":
+                    if msg["type"] == "reading" and station["maintenance"]:
+                        pass  # maintenance mode: SMS is kept in gsm_messages, the reading is not saved
+                    elif msg["type"] == "reading":
                         recorded_at = parse_modem_timestamp(modem_ts)
                         cur.execute("""
                             INSERT INTO sensor_data (station_mn, water_level, distance, battery_voltage, temperature, seq, recorded_at)
@@ -358,6 +360,8 @@ class Store:
 
         if error:
             logger.warning(f"SMS from {sender} not stored as a reading: {error} | body={body!r}", extra=DEVICE)
+        elif msg["type"] == "reading" and station["maintenance"]:
+            logger.debug(f"Reading from {station['station_mn']} not saved: station is in maintenance mode.", extra=DEVICE)
         elif msg["type"] == "reading":
             if msg["distance_m"] is None:
                 logger.warning(f"Reading from {station['station_mn']}: the sensor got no echo (check the sensor and its power), battery {msg['battery_v']} V, seq {msg['seq']}", extra=DEVICE)

@@ -123,4 +123,15 @@ class SeismicStationController extends Controller
         return redirect()->route('seismic-stations.index')
                          ->with('success', 'Seismic station deleted successfully.');
     }
+
+    /** Maintenance toggle: while on, the ingest service drops this station's readings. */
+    public function maintenance(Request $request, string $station_id)
+    {
+        $request->validate(['maintenance' => 'required|boolean']);
+        $station = SeismicStation::findOrFail($station_id);
+        $station->maintenance = $request->boolean('maintenance');
+        $station->save();
+
+        return response()->json(['maintenance' => $station->maintenance]);
+    }
 }

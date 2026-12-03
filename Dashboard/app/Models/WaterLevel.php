@@ -43,6 +43,7 @@ class WaterLevel extends Model
      */
     protected $casts = [
         'enabled'             => 'boolean',
+        'maintenance'         => 'boolean',
         'latitude'            => 'float',
         'longitude'           => 'float',
         'installation_height' => 'float',

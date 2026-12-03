@@ -25,10 +25,9 @@ use App\Http\Controllers\CameraController;
 use App\Http\Controllers\CalibrationController; 
 use App\Models\Camera;
 
-Route::get('/register', [LoginController::class, 'showRegisterForm'])->name('register');
-Route::post('/register', [LoginController::class, 'register']);
+// No public registration: superAdmin/admin create accounts on the User page.
 Route::get('/login', [LoginController::class, 'showLoginForm'])->name('login');
-Route::post('/login', [LoginController::class, 'login']);
+Route::post('/login', [LoginController::class, 'login'])->middleware('throttle:5,1');
 Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
 
 Route::middleware(['role:superAdmin,admin,user'])->group(function () {
@@ -65,6 +64,7 @@ Route::middleware(['role:superAdmin,admin'])->group(function () {
     Route::delete('/inventory/stations/{station}', [StationController::class, 'destroy'])->name('inventory.stations.destroy');
     Route::post('/inventory/stations/{station_mn}/restore', [StationController::class, 'restore'])->name('inventory.stations.restore');
     Route::get('/inventory/stations/{station_mn}/check-data', [StationController::class, 'checkData'])->name('inventory.stations.check-data');
+    Route::post('/inventory/stations/{station_mn}/maintenance', [StationController::class, 'maintenance'])->name('inventory.stations.maintenance');
     Route::delete('/allowed-networks', [ApiKeyController::class, 'destroyIp'])->name('allowed-networks.destroy');
 
     // Water Level Station Routes (mirrors inventory.stations pattern)
@@ -77,6 +77,7 @@ Route::middleware(['role:superAdmin,admin'])->group(function () {
     Route::get('/inventory/water-level-stations/{station_mn}/check-data', [WaterLevelStationController::class, 'checkData'])->name('inventory.water-level-stations.check-data');
     Route::post('/inventory/water-level-stations/{station_mn}/sms-test', [WaterLevelStationController::class, 'smsTest'])->name('inventory.water-level-stations.sms-test');
     Route::get('/inventory/water-level-stations/{station_mn}/sms-test', [WaterLevelStationController::class, 'smsTestStatus'])->name('inventory.water-level-stations.sms-test-status');
+    Route::post('/inventory/water-level-stations/{station_mn}/maintenance', [WaterLevelStationController::class, 'maintenance'])->name('inventory.water-level-stations.maintenance');
     Route::post('/inventory/water-level-stations/{station_mn}/restart', [WaterLevelStationController::class, 'stationRestart'])->name('inventory.water-level-stations.restart');
     Route::post('/inventory/water-level-gateway/restart', [WaterLevelStationController::class, 'gatewayRestart'])->name('inventory.water-level-gateway.restart');
     Route::get('/inventory/water-level-commands/{id}', [WaterLevelStationController::class, 'commandStatus'])->whereNumber('id')->name('inventory.water-level-commands.status');
@@ -129,6 +130,7 @@ Route::middleware(['role:superAdmin,admin'])->group(function () {
     Route::delete('/seismic-stations/future-readings', [SeismicStationController::class, 'deleteFutureReadings'])->name('seismic-stations.future.delete');
     Route::get('/seismic-stations/{station_id}/edit', [SeismicStationController::class, 'edit']);
     Route::put('/seismic-stations/{station_id}', [SeismicStationController::class, 'update'])->name('seismic-stations.update');
+    Route::post('/seismic-stations/{station_id}/maintenance', [SeismicStationController::class, 'maintenance'])->name('seismic-stations.maintenance');
     Route::delete('/seismic-stations/{station_id}', [SeismicStationController::class, 'destroy'])->name('seismic-stations.destroy');
 
     Route::get('/maintenance/services', [ServicesController::class, 'index'])->name('services.index');

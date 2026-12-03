@@ -161,6 +161,7 @@ class AQStation(BaseModel):
     last_update: Optional[str] = Field(None, examples=["2026-07-10T09:15:32.123Z"])
     weather: AQWeather
     pollutants: AQPollutants
+    maintenance: bool = Field(False, description="True while the station is switched to maintenance on the dashboard; its readings are not being saved.")
 
 class AQStationsLatestResponse(BaseModel):
     timestamp: str = Field(..., examples=["2026-07-10T09:16:00.000Z"])
@@ -209,6 +210,7 @@ class AQStationInfo(BaseModel):
     latitude: Optional[float] = Field(None, examples=[14.5995])
     longitude: Optional[float] = Field(None, examples=[120.9842])
     updated_at: Optional[str] = Field(None, examples=["2026-07-10T08:00:00.000Z"])
+    maintenance: bool = Field(False, description="True while the station is switched to maintenance on the dashboard; its readings are not being saved.")
 
 class AQStationsListResponse(BaseModel):
     total_registered: int = Field(..., examples=[2])
@@ -245,6 +247,7 @@ class SeismicStation(BaseModel):
     graph: SeismicGraph
     pga: Optional[float] = Field(None, examples=[0.031])
     peis: Optional[int] = Field(None, examples=[2])
+    maintenance: bool = Field(False, description="True while the station is switched to maintenance on the dashboard; its readings are not being saved.")
 
 class SeismicStationsLatestResponse(BaseModel):
     timestamp: str = Field(..., examples=["2026-07-10T09:16:00.000Z"])
@@ -295,6 +298,7 @@ class SeismicStationGraph(BaseModel):
     status: str = Field(..., examples=["online"], description="'online' if last reading was under 5 minutes ago, else 'offline'.")
     last_update: Optional[str] = Field(None, examples=["2026-07-10T09:15:32.123Z"])
     graph: SeismicGraph
+    maintenance: bool = Field(False, description="True while the station is switched to maintenance on the dashboard; its readings are not being saved.")
 
 class SeismicGraphAllResponse(BaseModel):
     timestamp: str = Field(..., examples=["2026-07-10T09:16:00.000Z"])
@@ -324,6 +328,7 @@ class WaterLevelStation(BaseModel):
     installation_height_m: Optional[float] = Field(None, examples=[5.5], description="Sensor height above the river bed: (sensor to lowest bank point) + (bank to river bed). Null when not set.")
     battery_v: Optional[float] = Field(None, examples=[3.91])
     temperature_c: Optional[float] = Field(None, examples=[28.1])
+    maintenance: bool = Field(False, description="True while the station is switched to maintenance on the dashboard; its readings are not being saved.")
 
 class WaterLevelStationsLatestResponse(BaseModel):
     timestamp: str = Field(..., examples=["2026-10-15T09:16:00.000+08:00"])
@@ -1108,6 +1113,7 @@ def map_water_station_to_json(row, now):
         "installation_height_m": _num(row.get("installation_height"), 2),
         "battery_v": _num(row.get("battery_voltage"), 2),
         "temperature_c": _num(row.get("temperature"), 1),
+        "maintenance": bool(row.get("maintenance")),
     }
 
 
@@ -1115,7 +1121,7 @@ def map_water_station_to_json(row, now):
 # dashboard migration, hence the to_jsonb() lookup instead of a column name.
 WATER_LATEST_SQL = """
     SELECT s.station_mn, s.station_name, s.location, s.latitude, s.longitude,
-           s.installation_height, s.report_interval_minutes,
+           s.installation_height, s.report_interval_minutes, s.maintenance,
            r.recorded_at, r.water_level, r.battery_voltage, r.temperature,
            (to_jsonb(r) ->> 'distance')::double precision AS distance
     FROM stations s
@@ -1437,6 +1443,7 @@ def map_aq_station_row_to_json(row, now):
             "pb": row['lead'],
             "pb_temp": row['lead_temperature'],
         },
+        "maintenance": bool(row.get('maintenance')),
     }
 
 
@@ -1454,7 +1461,7 @@ def aq_latest_all(api_key: str = Depends(verify_api_key)):
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("""
             SELECT DISTINCT ON (st.station_mn)
-                st.station_mn, st.station_name, st.latitude, st.longitude, s.data_time,
+                st.station_mn, st.station_name, st.latitude, st.longitude, st.maintenance, s.data_time,
                 s.temperature, s.humidity, s.air_pressure, s.rain, s.wind_speed, s.wind_direction, s.noise,
                 s.pm25, s.pm10, s.tsp, s.carbon_monoxide, s.sulfur_dioxide,
                 s.nitrogen_dioxide, s.ozone, s.lead, s.lead_temperature
@@ -1506,7 +1513,7 @@ def aq_latest_station(
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("""
-            SELECT st.station_mn, st.station_name, st.latitude, st.longitude, s.data_time,
+            SELECT st.station_mn, st.station_name, st.latitude, st.longitude, st.maintenance, s.data_time,
                    s.temperature, s.humidity, s.air_pressure, s.rain, s.wind_speed, s.wind_direction, s.noise,
                    s.pm25, s.pm10, s.tsp, s.carbon_monoxide, s.sulfur_dioxide,
                    s.nitrogen_dioxide, s.ozone, s.lead, s.lead_temperature
@@ -1679,7 +1686,7 @@ def aq_list_stations(api_key: str = Depends(verify_api_key)):
     conn = get_aq_conn()
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
-        cur.execute("SELECT station_mn, station_name, latitude, longitude, updated_at FROM stations ORDER BY station_mn;")
+        cur.execute("SELECT station_mn, station_name, latitude, longitude, updated_at, maintenance FROM stations ORDER BY station_mn;")
         rows = cur.fetchall()
         for r in rows:
             if r['updated_at']:
@@ -1695,6 +1702,31 @@ def aq_list_stations(api_key: str = Depends(verify_api_key)):
 # ----------------------------------------------------------
 # SEISMIC ENDPOINTS
 # ----------------------------------------------------------
+_seismic_maintenance = {"at": float("-inf"), "ids": frozenset()}
+
+
+def seismic_in_maintenance(station_id) -> bool:
+    """seismic_stations (with the maintenance flag) is in IOT_api, not the
+    seismic DB, so it can't be joined; cached 10 s so mappers can call it per row."""
+    if time.monotonic() - _seismic_maintenance["at"] >= 10:
+        conn = None
+        try:
+            conn = get_api_conn()
+            with conn.cursor() as cur:
+                cur.execute("SELECT station_id FROM seismic_stations WHERE maintenance")
+                _seismic_maintenance["ids"] = frozenset(r[0] for r in cur.fetchall())
+            conn.commit()
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            if throttled("seismic-maintenance"):
+                logger.warning(f"Could not read seismic maintenance flags: {e}")
+        finally:
+            release_api_conn(conn)
+        _seismic_maintenance["at"] = time.monotonic()
+    return station_id in _seismic_maintenance["ids"]
+
+
 def map_seismic_row_to_json(row, now):
     status = "offline"
     last_update_str = None
@@ -1723,6 +1755,7 @@ def map_seismic_row_to_json(row, now):
         },
         "pga": row['pga'],
         "peis": row['peis'],
+        "maintenance": seismic_in_maintenance(row['station_id']),
     }
 
 
@@ -1746,6 +1779,7 @@ def map_seismic_graph_row_to_json(row, now):
             "x": row['graph_x'], "y": row['graph_y'], "z": row['graph_z'],
             "scale": row['graph_scale'], "center": row['graph_center'],
         },
+        "maintenance": seismic_in_maintenance(row['station_id']),
     }
 
 

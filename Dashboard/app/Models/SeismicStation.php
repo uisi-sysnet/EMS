@@ -23,6 +23,7 @@ class SeismicStation extends Model
 
     protected $casts = [
         'enabled'     => 'boolean',
+        'maintenance' => 'boolean',
         'latitude'    => 'float',
         'longitude'   => 'float',
         'elevation_m' => 'float',

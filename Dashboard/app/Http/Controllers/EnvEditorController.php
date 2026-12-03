@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\File;
 
 class EnvEditorController extends Controller
 {
+    private const DB_PREFIXES = ['SYSTEM_DB_', 'AQ_DB_', 'SEISMIC_DB_', 'SMS_DB_', 'API_DB_', 'LOG_DB_'];
+
     private function getEnvPath()
     {
         // Same scripts/.env the rest of the dashboard uses (EMS_SCRIPTS_ENV,
@@ -43,7 +45,7 @@ class EnvEditorController extends Controller
         $lines = explode("\n", $fullContent);
 
         // We'll collect only lines that start with our defined prefixes
-        $allPrefixes = ['SYSTEM_DB_', 'AQ_DB_', 'SEISMIC_DB_', 'SMS_DB_', 'API_DB_', 'LOG_DB_'];
+        $allPrefixes = self::DB_PREFIXES;
         $collected = [];
 
         foreach ($lines as $line) {
@@ -69,13 +71,33 @@ class EnvEditorController extends Controller
     }
 
     /**
+     * Keep only comment lines and KEY=value lines whose key starts with one of
+     * $prefixes. Without this an admin could add e.g. TERMINAL_SHARED_SECRET and
+     * mint their own web-terminal token. CR is dropped so no value can start a new line.
+     */
+    private function onlyKeys(?string $content, array $prefixes): string
+    {
+        $pattern = '/^(' . implode('|', array_map('preg_quote', $prefixes)) . ')[A-Z0-9_]*$/';
+        $kept = [];
+        foreach (explode("\n", str_replace("\r", '', (string) $content)) as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                $kept[] = $line;
+            } elseif (str_contains($trimmed, '=') && preg_match($pattern, trim(explode('=', $trimmed, 2)[0]))) {
+                $kept[] = $line;
+            }
+        }
+        return implode("\n", $kept);
+    }
+
+    /**
      * Save the database settings – update only the variables we manage.
      * New variables are appended at the end.
      */
     public function save(Request $request)
     {
         $path = $this->getEnvPath();
-        $newBlock = $request->input('content');
+        $newBlock = $this->onlyKeys($request->input('content'), self::DB_PREFIXES);
 
         if (!File::exists($path)) {
             return response()->json([
@@ -104,7 +126,7 @@ class EnvEditorController extends Controller
         $fullContent = File::get($path);
         $lines = explode("\n", $fullContent);
 
-        $allPrefixes = ['SYSTEM_DB_', 'AQ_DB_', 'SEISMIC_DB_', 'SMS_DB_', 'API_DB_', 'LOG_DB_'];
+        $allPrefixes = self::DB_PREFIXES;
 
         $existingKeys = [];
         $updatedLines = [];
@@ -252,7 +274,7 @@ class EnvEditorController extends Controller
     public function saveMqtt(Request $request)
     {
         $path = $this->getEnvPath();
-        $newBlock = $request->input('content');
+        $newBlock = $this->onlyKeys($request->input('content'), ['MQTT_']);
 
         if (!File::exists($path)) {
             return response()->json([

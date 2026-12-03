@@ -336,12 +336,12 @@ def load_stations_from_db() -> dict:
         conn = get_connection()
         cur = conn.cursor()
         cur.execute("""
-            SELECT station_mn, station_name, enabled, latitude, longitude, lead_ip, lead_port, lead_slave
+            SELECT station_mn, station_name, enabled, latitude, longitude, lead_ip, lead_port, lead_slave, maintenance
             FROM stations;
         """)
         rows = cur.fetchall()
         stations = {}
-        for mn, name, enabled, lat, lon, lead_ip, lead_port, lead_slave in rows:
+        for mn, name, enabled, lat, lon, lead_ip, lead_port, lead_slave, maintenance in rows:
             stations[mn] = {
                 "station_name": name,
                 "enabled": enabled,
@@ -350,6 +350,7 @@ def load_stations_from_db() -> dict:
                 "lead_ip": lead_ip,
                 "lead_port": lead_port,
                 "lead_slave": lead_slave,
+                "maintenance": maintenance,
             }
         return stations
     finally:
@@ -420,6 +421,7 @@ def create_tables():
             "lead_ip": "VARCHAR(64)",
             "lead_port": "INTEGER",
             "lead_slave": "INTEGER",
+            "maintenance": "BOOLEAN NOT NULL DEFAULT FALSE",
         }
         for col_name, col_type in required_station_columns.items():
             cur.execute("""
@@ -487,6 +489,10 @@ def insert_sensor_data(data, ip_address, station_conn=None):
         return
     if not station.get("enabled", True):
         _log_station_reading_rejected(mn, ip_address, "is registered but disabled")
+        return
+    if station.get("maintenance"):
+        # Maintenance mode (dashboard toggle): drop readings on purpose, no warning.
+        logger.debug(f"Reading from {mn} not saved: station is in maintenance mode.")
         return
 
     data_time = datetime.now(timezone.utc)  # trusted default: this server's NTP-synced clock
@@ -844,7 +850,7 @@ def poll_station(mn, station):
 def lead_service():
     while True:
         for mn, station in get_stations().items():
-            if station["enabled"]:
+            if station["enabled"] and not station.get("maintenance"):
                 poll_station(mn, station)
         time.sleep(LEAD_POLL_INTERVAL)
 

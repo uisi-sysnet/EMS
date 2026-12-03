@@ -759,6 +759,7 @@
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Station MN</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Name</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Enabled</th>
+                                        <th scope="col" class="px-4 py-3 text-left font-medium">Maintenance</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Data Status</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Location</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Latitude</th>
@@ -791,6 +792,9 @@
                                                         : 'bg-munti-red-700/15 text-munti-red-400 border-munti-red-600/30' }}">
                                                     {{ $station->enabled ? 'Yes' : 'No' }}
                                                 </span>
+                                            </td>
+                                            <td class="px-4 py-2.5 whitespace-nowrap">
+                                                @include('partials.maintenance-toggle', ['url' => route('inventory.water-level-stations.maintenance', $station->station_mn), 'on' => $station->maintenance])
                                             </td>
                                             <td class="px-4 py-2.5 whitespace-nowrap">
                                                 @if(isset($station->sensor_data_count) && $station->sensor_data_count > 0)

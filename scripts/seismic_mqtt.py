@@ -74,6 +74,9 @@ SMS_TEST_REPLY = os.getenv("SMS_TEST_REPLY", "OK")
 BASE_CONN_STRING = f"host={DB_HOST} user={DB_USER} password={DB_PASSWORD} port={DB_PORT}"
 APP_DB_CONN_STRING = f"{BASE_CONN_STRING} dbname={DB_NAME}"
 SMS_DB_CONN_STRING = f"{BASE_CONN_STRING} dbname={SMS_DB_NAME}"
+# seismic_stations (the dashboard's registry, incl. the maintenance toggle) lives in IOT_api.
+API_DB_CONN_STRING = f"{BASE_CONN_STRING} dbname={os.getenv('API_DB_NAME', 'IOT_api')}"
+MAINTENANCE_REFRESH_SEC = int(os.getenv("SEISMIC_MAINTENANCE_REFRESH_SEC", 15))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
@@ -300,12 +303,31 @@ class FutureTimestamp(ValueError):
     the station look online until that date and show e.g. 2036 as its latest time."""
 
 
+_maintenance = {"at": float("-inf"), "ids": frozenset()}
+
+
+def stations_in_maintenance() -> frozenset:
+    """station_ids switched to maintenance on the dashboard, re-read every
+    MAINTENANCE_REFRESH_SEC. On a DB error the last known set is kept."""
+    if time.monotonic() - _maintenance["at"] >= MAINTENANCE_REFRESH_SEC:
+        try:
+            with psycopg.connect(API_DB_CONN_STRING, connect_timeout=5) as conn:
+                rows = conn.execute("SELECT station_id FROM seismic_stations WHERE maintenance").fetchall()
+            _maintenance["ids"] = frozenset(r[0] for r in rows)
+        except Exception as e:
+            if throttled("maintenance-lookup"):
+                logging.warning(f"Could not read seismic station maintenance flags: {e}. Using the last known list.")
+        _maintenance["at"] = time.monotonic()
+    return _maintenance["ids"]
+
+
 def insert_station_metrics(data: dict, source: str):
     """Shared insert path for both ingestion channels. `data` uses the same
     shape as the MQTT JSON payload: station_id, timestamp, location{},
     measurements{acceleration{},velocity{},displacement{}}, pga, peis.
     `source` is 'mqtt' or 'sms', recorded per-row for traceability.
-    Returns how many seconds the stored time is behind the DB clock.
+    Returns how many seconds the stored time is behind the DB clock, or None
+    when the station is in maintenance mode (nothing stored).
     Raises FutureTimestamp (nothing stored) for a reading dated over
     FUTURE_LIMIT_SEC ahead of the DB clock."""
     loc = data.get('location', {}) or {}
@@ -321,6 +343,10 @@ def insert_station_metrics(data: dict, source: str):
         raise ValueError("station_id is required")
     if not timestamp_value:
         raise ValueError("timestamp is required")
+
+    if station_identity in stations_in_maintenance():
+        logging.debug(f"Reading from {station_identity} ({source}) not saved: station is in maintenance mode.")
+        return None
 
     peis_raw = data.get('peis')
     peis_value = int(float(peis_raw)) if peis_raw is not None else None

@@ -624,4 +624,15 @@ class WaterLevelStationController extends Controller
         }
         return null;
     }
+
+    /** Maintenance toggle: while on, the ingest service drops this station's readings. */
+    public function maintenance(Request $request, string $station_mn)
+    {
+        $request->validate(['maintenance' => 'required|boolean']);
+        $station = WaterLevel::where('station_mn', $station_mn)->firstOrFail();
+        $station->maintenance = $request->boolean('maintenance');
+        $station->save();
+
+        return response()->json(['maintenance' => $station->maintenance]);
+    }
 }

@@ -265,6 +265,7 @@
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Station ID</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Name</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Enabled</th>
+                                        <th scope="col" class="px-4 py-3 text-left font-medium">Maintenance</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Latitude</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Longitude</th>
                                         <th scope="col" class="px-4 py-3 text-left font-medium">Elevation (m)</th>
@@ -288,6 +289,9 @@
                                                         : 'bg-munti-red-700/15 text-munti-red-400 border-munti-red-600/30' }}">
                                                     {{ $station->enabled ? 'Yes' : 'No' }}
                                                 </span>
+                                            </td>
+                                            <td class="px-4 py-2.5 whitespace-nowrap">
+                                                @include('partials.maintenance-toggle', ['url' => route('seismic-stations.maintenance', $station->station_id), 'on' => $station->maintenance])
                                             </td>
                                             <td class="px-4 py-2.5 whitespace-nowrap text-xs text-text-300">
                                                 {{ $station->latitude ?? '-' }}

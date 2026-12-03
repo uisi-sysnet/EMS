@@ -25,6 +25,7 @@ class Station extends Model
 
     protected $casts = [
         'enabled' => 'boolean',
+        'maintenance' => 'boolean',
         'deleted' => 'boolean',
         'latitude' => 'float',
         'longitude' => 'float',
