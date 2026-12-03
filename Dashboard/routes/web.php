@@ -99,7 +99,6 @@ Route::middleware(['role:superAdmin,admin'])->group(function () {
     Route::delete('/api-keys/{token}', [ApiKeyController::class, 'destroy'])->name('api.keys.destroy');
 
     Route::post('/allowed-networks', [ApiKeyController::class, 'store'])->name('allowed-networks.store');
-    Route::delete('/allowed-networks/{cidr}', [ApiKeyController::class, 'destroyIp'])->name('allowed-networks.destroy');
 
     Route::get('/logs', [LogController::class, 'index'])->name('logs.index');
     Route::get('/logs/export', [LogController::class, 'exportCsv'])->name('logs.export');
