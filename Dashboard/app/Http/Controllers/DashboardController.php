@@ -1066,7 +1066,11 @@ class DashboardController extends Controller
             ->values();
 
         // ---------- Seismic ----------
-        $this->syncNewSeismicStations();
+        // DISTINCT over all of station_metrics is slow; new stations only need picking up within a minute.
+        $this->remember('dashboard.seismic_sync', 60, function () {
+            $this->syncNewSeismicStations();
+            return true;
+        });
 
         $seismicStations = SeismicStation::orderBy('station_id')->get();
 
@@ -1074,17 +1078,22 @@ class DashboardController extends Controller
         // query above. station_name is never read off $reading downstream
         // (the display uses $station->station_name from the local
         // seismic_stations registry instead), so it's safe to drop here.
-        $seismicReadings = Schema::connection('seismic')->hasTable('station_metrics') ? $this->remember('dashboard.seismic_readings', 30, fn () => DB::connection('seismic')
+        // station_metrics holds ~50M rows: COUNT(*) takes seconds, so totals refresh every
+        // 10 min; first/latest times stay live via LIMIT 1 on idx_station_metrics_station_time.
+        $hasMetrics = Schema::connection('seismic')->hasTable('station_metrics');
+        $seismicTotals = $hasMetrics ? $this->remember('dashboard.seismic_totals', 600, fn () => DB::connection('seismic')
             ->table('station_metrics')
-            ->select(
-                'station_id',
-                DB::raw('MIN(time) as installed_at'),
-                DB::raw('MAX(time) as latest_at'),
-                DB::raw('COUNT(*) as total')
-            )
+            ->select('station_id', DB::raw('COUNT(*) as total'))
             ->groupBy('station_id')
-            ->get()
-            ->keyBy('station_id')) : collect();
+            ->pluck('total', 'station_id')
+            ->all()) : [];
+        $edgeTime = fn ($id, $dir) => DB::connection('seismic')->table('station_metrics')
+            ->where('station_id', $id)->orderBy('time', $dir)->value('time');
+        $seismicReadings = $hasMetrics ? $seismicStations->mapWithKeys(fn ($station) => [$station->station_id => (object) [
+            'installed_at' => $edgeTime($station->station_id, 'asc'),
+            'latest_at'    => $edgeTime($station->station_id, 'desc'),
+            'total'        => $seismicTotals[$station->station_id] ?? 0,
+        ]]) : collect();
 
         $seismicData = $seismicStations
             ->map(function ($station) use ($seismicReadings) {
