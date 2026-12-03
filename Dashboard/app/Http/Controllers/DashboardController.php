@@ -879,7 +879,7 @@ class DashboardController extends Controller
         $readings = collect();
         $latest   = collect();
         if (Schema::connection('water_level')->hasTable('sensor_data')) {
-            $readings = DB::connection('water_level')
+            [$readings, $latest] = $this->remember('dashboard.water_level_readings', 30, fn () => [DB::connection('water_level')
                 ->table('sensor_data')
                 ->select(
                     'station_mn',
@@ -889,14 +889,13 @@ class DashboardController extends Controller
                 )
                 ->groupBy('station_mn')
                 ->get()
-                ->keyBy('station_mn');
-
-            $latest = collect(DB::connection('water_level')->select('
+                ->keyBy('station_mn'),
+                collect(DB::connection('water_level')->select('
                     SELECT DISTINCT ON (station_mn) station_mn, water_level, battery_voltage, temperature
                     FROM sensor_data
                     ORDER BY station_mn, recorded_at DESC
                 '))
-                ->keyBy('station_mn');
+                ->keyBy('station_mn')]);
         }
 
         return $stations
@@ -1033,7 +1032,8 @@ class DashboardController extends Controller
         // below would silently keep only one of them — freezing
         // installed_at/latest_at even while the other group keeps growing.
         $hasAqReadings = Schema::connection('aq')->hasTable('sensor_data');
-        $aqReadings = $hasAqReadings ? DB::connection('aq')
+        // shortcut: aggregates scan the whole table, so cache 30s (page load + /dashboard/data + 20s poll share one run); move to a continuous aggregate if still slow.
+        $aqReadings = $hasAqReadings ? $this->remember('dashboard.aq_readings', 30, fn () => DB::connection('aq')
             ->table('sensor_data')
             ->select(
                 'station_mn',
@@ -1043,25 +1043,11 @@ class DashboardController extends Controller
             )
             ->groupBy('station_mn')
             ->get()
-            ->keyBy('station_mn') : collect();
-
-        // IP is fetched separately, tied to whichever row actually has the
-        // max data_time per station, so it doesn't affect the aggregation
-        // above and always reflects the most recent reading.
-        $latestIps = $hasAqReadings ? collect(DB::connection('aq')->select("
-                SELECT s1.station_mn, s1.ip_address AS ip
-                FROM sensor_data s1
-                INNER JOIN (
-                    SELECT station_mn, MAX(data_time) AS max_time
-                    FROM sensor_data
-                    GROUP BY station_mn
-                ) s2 ON s1.station_mn = s2.station_mn AND s1.data_time = s2.max_time
-            "))->keyBy('station_mn') : collect();
+            ->keyBy('station_mn')) : collect();
 
         $airQualityData = $stations
-            ->map(function ($station) use ($aqReadings, $latestIps) {
+            ->map(function ($station) use ($aqReadings) {
                 $reading = $aqReadings->get($station->station_mn);
-                $ip      = $latestIps->get($station->station_mn)->ip ?? null;
 
                 return (object) [
                     'station_mn'   => $station->station_mn,
@@ -1088,7 +1074,7 @@ class DashboardController extends Controller
         // query above. station_name is never read off $reading downstream
         // (the display uses $station->station_name from the local
         // seismic_stations registry instead), so it's safe to drop here.
-        $seismicReadings = Schema::connection('seismic')->hasTable('station_metrics') ? DB::connection('seismic')
+        $seismicReadings = Schema::connection('seismic')->hasTable('station_metrics') ? $this->remember('dashboard.seismic_readings', 30, fn () => DB::connection('seismic')
             ->table('station_metrics')
             ->select(
                 'station_id',
@@ -1098,7 +1084,7 @@ class DashboardController extends Controller
             )
             ->groupBy('station_id')
             ->get()
-            ->keyBy('station_id') : collect();
+            ->keyBy('station_id')) : collect();
 
         $seismicData = $seismicStations
             ->map(function ($station) use ($seismicReadings) {
