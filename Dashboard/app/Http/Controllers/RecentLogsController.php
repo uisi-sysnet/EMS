@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\ApiLog;
 use App\Models\SystemLog;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class RecentLogsController extends Controller
 {
@@ -16,6 +17,10 @@ class RecentLogsController extends Controller
      */
     public function index(Request $request)
     {
+        if (! Schema::connection('logs')->hasTable('service_logs')) {
+            return response()->json([]);
+        }
+
         $systemLogs = SystemLog::needsAttention()
             ->latest('created_at')
             ->limit(50)
@@ -46,6 +51,10 @@ class RecentLogsController extends Controller
 
     public function count(Request $request)
     {
+        if (! Schema::connection('logs')->hasTable('service_logs')) {
+            return response()->json(['count' => 0]);
+        }
+
         // Unseen among the 50 most recent logs the bell lists (see index()).
         $unseenCount = SystemLog::needsAttention()
             ->latest('created_at')

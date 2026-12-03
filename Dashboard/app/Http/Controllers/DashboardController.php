@@ -32,7 +32,8 @@ class DashboardController extends Controller
         $leadSensorCounts = $this->getLeadSensorStatusCounts();
         $waterLevelData = $this->buildWaterLevelData();
 
-        return view('index', compact('airQualityData', 'seismicData', 'waterLevelData', 'systemSummary', 'cameraCounts', 'leadSensorCounts'));
+        $systemHealth = $this->buildSystemHealth();
+        return view('index', compact('airQualityData', 'seismicData', 'waterLevelData', 'systemSummary', 'cameraCounts', 'leadSensorCounts', 'systemHealth'));
     }
 
     /**
@@ -1031,7 +1032,8 @@ class DashboardController extends Controller
         // splits one station's readings into two groups, and the keyBy()
         // below would silently keep only one of them — freezing
         // installed_at/latest_at even while the other group keeps growing.
-        $aqReadings = DB::connection('aq')
+        $hasAqReadings = Schema::connection('aq')->hasTable('sensor_data');
+        $aqReadings = $hasAqReadings ? DB::connection('aq')
             ->table('sensor_data')
             ->select(
                 'station_mn',
@@ -1041,12 +1043,12 @@ class DashboardController extends Controller
             )
             ->groupBy('station_mn')
             ->get()
-            ->keyBy('station_mn');
+            ->keyBy('station_mn') : collect();
 
         // IP is fetched separately, tied to whichever row actually has the
         // max data_time per station, so it doesn't affect the aggregation
         // above and always reflects the most recent reading.
-        $latestIps = collect(DB::connection('aq')->select("
+        $latestIps = $hasAqReadings ? collect(DB::connection('aq')->select("
                 SELECT s1.station_mn, s1.ip_address AS ip
                 FROM sensor_data s1
                 INNER JOIN (
@@ -1054,8 +1056,7 @@ class DashboardController extends Controller
                     FROM sensor_data
                     GROUP BY station_mn
                 ) s2 ON s1.station_mn = s2.station_mn AND s1.data_time = s2.max_time
-            "))
-            ->keyBy('station_mn');
+            "))->keyBy('station_mn') : collect();
 
         $airQualityData = $stations
             ->map(function ($station) use ($aqReadings, $latestIps) {
@@ -1087,7 +1088,7 @@ class DashboardController extends Controller
         // query above. station_name is never read off $reading downstream
         // (the display uses $station->station_name from the local
         // seismic_stations registry instead), so it's safe to drop here.
-        $seismicReadings = DB::connection('seismic')
+        $seismicReadings = Schema::connection('seismic')->hasTable('station_metrics') ? DB::connection('seismic')
             ->table('station_metrics')
             ->select(
                 'station_id',
@@ -1097,7 +1098,7 @@ class DashboardController extends Controller
             )
             ->groupBy('station_id')
             ->get()
-            ->keyBy('station_id');
+            ->keyBy('station_id') : collect();
 
         $seismicData = $seismicStations
             ->map(function ($station) use ($seismicReadings) {
@@ -1130,6 +1131,21 @@ class DashboardController extends Controller
      *
      * @return array{cpu: array, memory: array, disk: array, uptime: array}
      */
+    private function windowsSystemData(): array
+    {
+        return Cache::remember('dashboard.windows_system', 15, function () {
+            $process = new Process(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', base_path('scripts/system-health.ps1')]);
+            $process->setTimeout(15);
+            try {
+                $process->mustRun();
+                return json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+            } catch (\Throwable $e) {
+                report($e);
+                return [];
+            }
+        });
+    }
+
     private function buildSystemHealth(): array
     {
         $barColor = function ($percent) {
@@ -1139,8 +1155,8 @@ class DashboardController extends Controller
         };
 
         // Storage (root filesystem)
-        $diskTotal   = @disk_total_space('/') ?: 0;
-        $diskFree    = @disk_free_space('/') ?: 0;
+        $diskTotal   = @disk_total_space(PHP_OS_FAMILY === 'Windows' ? base_path() : '/') ?: 0;
+        $diskFree    = @disk_free_space(PHP_OS_FAMILY === 'Windows' ? base_path() : '/') ?: 0;
         $diskUsed    = $diskTotal ? $diskTotal - $diskFree : 0;
         $diskPercent = $diskTotal ? round(($diskUsed / $diskTotal) * 100, 1) : 0;
 
@@ -1174,6 +1190,15 @@ class DashboardController extends Controller
         if (@is_readable('/proc/uptime')) {
             $uptimeSeconds = (int) floatval(explode(' ', file_get_contents('/proc/uptime'))[0]);
         }
+        if (PHP_OS_FAMILY === 'Windows') {
+            $windows = $this->windowsSystemData();
+            $memTotal = $windows['total_memory'] ?? 0;
+            $memUsed = max(0, $memTotal - ($windows['free_memory'] ?? 0));
+            $memPercent = $memTotal ? round($memUsed / $memTotal * 100, 1) : 0;
+            $cpuPercent = $windows['cpu_percent'] ?? 0;
+            $cpuCores = $windows['cores'] ?? 1;
+            $uptimeSeconds = isset($windows['boot_time']) ? max(0, time() - strtotime($windows['boot_time'])) : 0;
+        }
 
         return [
             'cpu' => [
@@ -1200,6 +1225,7 @@ class DashboardController extends Controller
                 'colors'      => $barColor($diskPercent),
             ],
             'uptime' => [
+                'since'   => $uptimeSeconds ? now()->subSeconds($uptimeSeconds)->format('F d, Y') : null,
                 'days'    => intdiv($uptimeSeconds, 86400),
                 'hours'   => intdiv($uptimeSeconds % 86400, 3600),
                 'minutes' => intdiv($uptimeSeconds % 3600, 60),
@@ -1230,6 +1256,24 @@ class DashboardController extends Controller
     private function buildSystemSummary(): array
     {
         return $this->remember('dashboard.system_summary', 300, function () {
+            if (PHP_OS_FAMILY === 'Windows') {
+                $data = $this->windowsSystemData();
+                $ports = array_map(function ($port) {
+                    $port['status'] = $port['active'] ? 'up' : 'down';
+                    $port['colors'] = $port['active']
+                        ? ['bg' => 'bg-munti-green-500', 'text' => 'text-munti-green-400']
+                        : ['bg' => 'bg-surface-600', 'text' => 'text-text-500'];
+                    return $port;
+                }, $data['ports'] ?? []);
+                return [
+                    'device_model' => $data['device_model'] ?? 'Unavailable',
+                    'cpu_model' => $data['cpu_model'] ?? 'Unavailable',
+                    'os_version' => $data['os_version'] ?? php_uname(),
+                    'storage' => $data['storage'] ?? 'Unavailable',
+                    'memory' => ['available' => !empty($data['sticks']), 'slots_used' => count($data['sticks'] ?? []), 'slots_total' => $data['slots_total'] ?? null, 'sticks' => $data['sticks'] ?? [], 'total_label' => $this->formatBytes($data['total_memory'] ?? 0), 'note' => empty($data) ? 'Windows hardware information unavailable' : null],
+                    'network' => ['ports' => $ports, 'used' => count(array_filter($ports, fn ($port) => $port['active'])), 'total' => count($ports)],
+                ];
+            }
             $ports = $this->detectNetworkPorts();
 
             return [
@@ -1633,6 +1677,10 @@ class DashboardController extends Controller
      */
     private function syncNewSeismicStations(): void
     {
+        if (! Schema::connection('seismic')->hasTable('station_metrics')) {
+            return;
+        }
+
         $registeredIds = SeismicStation::pluck('station_id')->all();
 
         $unregisteredIds = DB::connection('seismic')

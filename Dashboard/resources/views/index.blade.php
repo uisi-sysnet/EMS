@@ -2,73 +2,17 @@
 @include('layouts.topbar')
 
 @php
-    // --- System stats -------------------------------------------------
-    // Note: this reads Linux's /proc filesystem + PHP's disk_*_space()
-    // functions. It works out of the box on a typical Linux server /
-    // Raspberry Pi. On shared hosting these can be disabled, and on
-    // Windows /proc simply won't exist — in that case the tiles below
-    // fall back to 0 / "—" instead of erroring. Ideally this logic
-    // moves into a controller/service and gets passed to the view (or
-    // exposed via a small JSON endpoint for AJAX refresh), but it's
-    // inlined here since only the view file is in hand.
-
-    $formatBytes = function ($bytes, $decimals = 1) {
-        if (!$bytes) return '0 GB';
-        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-        $factor = (int) floor((strlen((string) (int) $bytes) - 1) / 3);
-        $factor = max(0, min($factor, count($units) - 1));
-        return sprintf("%.{$decimals}f", $bytes / (1024 ** $factor)) . ' ' . $units[$factor];
-    };
-
-    $barColor = function ($percent) {
-        if ($percent >= 85) return ['text-red-400', 'bg-red-500'];
-        if ($percent >= 60) return ['text-amber-400', 'bg-amber-500'];
-        return ['text-munti-green-400', 'bg-munti-green-500'];
-    };
-
-    // Storage (root filesystem)
-    $diskTotal   = @disk_total_space('/') ?: 0;
-    $diskFree    = @disk_free_space('/') ?: 0;
-    $diskUsed    = $diskTotal ? $diskTotal - $diskFree : 0;
-    $diskPercent = $diskTotal ? round(($diskUsed / $diskTotal) * 100, 1) : 0;
-
-    // Memory
-    $memTotal = 0;
-    $memAvailable = 0;
-    if (@is_readable('/proc/meminfo')) {
-        foreach (file('/proc/meminfo') as $line) {
-            if (str_starts_with($line, 'MemTotal:')) {
-                $memTotal = (int) filter_var($line, FILTER_SANITIZE_NUMBER_INT) * 1024;
-            }
-            if (str_starts_with($line, 'MemAvailable:')) {
-                $memAvailable = (int) filter_var($line, FILTER_SANITIZE_NUMBER_INT) * 1024;
-            }
-        }
-    }
-    $memUsed    = $memTotal ? $memTotal - $memAvailable : 0;
-    $memPercent = $memTotal ? round(($memUsed / $memTotal) * 100, 1) : 0;
-
-    // CPU (approximated from 1-minute load average / core count)
-    $cpuCores = 1;
-    if (@is_readable('/proc/cpuinfo')) {
-        $cpuCores = max(1, substr_count(file_get_contents('/proc/cpuinfo'), 'processor'));
-    }
-    $load = function_exists('sys_getloadavg') ? sys_getloadavg() : false;
-    $load = $load ?: [0, 0, 0];
-    $cpuPercent = round(min(($load[0] / $cpuCores) * 100, 100), 1);
-
-    // Uptime
-    $uptimeSeconds = 0;
-    if (@is_readable('/proc/uptime')) {
-        $uptimeSeconds = (int) floatval(explode(' ', file_get_contents('/proc/uptime'))[0]);
-    }
-    $uptimeDays    = intdiv($uptimeSeconds, 86400);
-    $uptimeHours   = intdiv($uptimeSeconds % 86400, 3600);
-    $uptimeMinutes = intdiv($uptimeSeconds % 3600, 60);
-
-    $cpuColors  = $barColor($cpuPercent);
-    $memColors  = $barColor($memPercent);
-    $diskColors = $barColor($diskPercent);
+    $cpuPercent = $systemHealth['cpu']['percent'];
+    $cpuCores = $systemHealth['cpu']['cores'];
+    $load = [$systemHealth['cpu']['load']];
+    $memPercent = $systemHealth['memory']['percent'];
+    $diskPercent = $systemHealth['disk']['percent'];
+    $cpuColors = array_values($systemHealth['cpu']['colors']);
+    $memColors = array_values($systemHealth['memory']['colors']);
+    $diskColors = array_values($systemHealth['disk']['colors']);
+    $uptimeDays = $systemHealth['uptime']['days'];
+    $uptimeHours = $systemHealth['uptime']['hours'];
+    $uptimeMinutes = $systemHealth['uptime']['minutes'];
 
     // --- Station status -------------------------------------------------
     // There's no explicit "status" field coming from the query, so status
@@ -296,7 +240,7 @@
                             <div class="w-full h-1.5 bg-surface-700 rounded-full overflow-hidden">
                                 <div id="mem-bar" class="h-full {{ $memColors[1] }} rounded-full" style="width: {{ min($memPercent, 100) }}%"></div>
                             </div>
-                            <span id="mem-meta" class="text-[10px] text-text-500">{{ $formatBytes($memUsed) }} / {{ $formatBytes($memTotal) }}</span>
+                            <span id="mem-meta" class="text-[10px] text-text-500">{{ $systemHealth['memory']['used'] }} / {{ $systemHealth['memory']['total'] }}</span>
                         </div>
 
                         <!-- Storage -->
@@ -311,7 +255,7 @@
                             <div class="w-full h-1.5 bg-surface-700 rounded-full overflow-hidden">
                                 <div id="disk-bar" class="h-full {{ $diskColors[1] }} rounded-full" style="width: {{ min($diskPercent, 100) }}%"></div>
                             </div>
-                            <span id="disk-meta" class="text-[10px] text-text-500">{{ $formatBytes($diskUsed) }} / {{ $formatBytes($diskTotal) }}</span>
+                            <span id="disk-meta" class="text-[10px] text-text-500">{{ $systemHealth['disk']['used'] }} / {{ $systemHealth['disk']['total'] }}</span>
                         </div>
 
                         <!-- Uptime -->
@@ -323,7 +267,10 @@
                                 </span>
                                 <span class="text-xs font-semibold text-munti-green-400">Online</span>
                             </div>
-                            <span id="uptime-text" class="text-sm font-medium text-text-100">{{ $uptimeDays }}d {{ $uptimeHours }}h {{ $uptimeMinutes }}m</span>
+                            <div class="flex items-baseline gap-2 flex-wrap">
+                                <span id="uptime-text" class="text-sm font-medium text-text-100">{{ $uptimeDays }}d {{ $uptimeHours }}h {{ $uptimeMinutes }}m</span>
+                                <span id="uptime-since" class="text-xs text-text-400">({{ $systemHealth['uptime']['since'] ?? 'Date unavailable' }})</span>
+                            </div>
                             <span class="text-[10px] text-text-500">Since last reboot</span>
                         </div>
 
@@ -1336,6 +1283,8 @@
                 if (uptimeEl) {
                     uptimeEl.textContent = `${health.uptime.days ?? 0}d ${health.uptime.hours ?? 0}h ${health.uptime.minutes ?? 0}m`;
                 }
+                const sinceEl = document.getElementById('uptime-since');
+                if (sinceEl) sinceEl.textContent = `(${health.uptime.since ?? 'Date unavailable'})`;
             }
         }
 

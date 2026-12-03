@@ -126,7 +126,7 @@
                             </a>
                             <a href="{{ route('logs.index') }}" class="block px-4 py-2.5 text-sm text-text-400 hover:bg-surface-700 hover:text-radar-400 transition-colors flex items-center justify-between">
                                 <span>Logs &amp; Audit</span>
-                                @php $systemUnseenCount = \App\Models\SystemLog::needsAttention()->unseen()->count(); @endphp
+                                @php $systemUnseenCount = \Illuminate\Support\Facades\Schema::connection('logs')->hasTable('service_logs') ? \App\Models\SystemLog::needsAttention()->unseen()->count() : 0; @endphp
                                 @if($systemUnseenCount > 0)
                                     <span class="inline-flex items-center justify-center px-2 py-0.5 text-xs font-medium rounded-full bg-red-500/20 text-red-400 border border-red-500/30">{{ $systemUnseenCount }}</span>
                                 @endif
